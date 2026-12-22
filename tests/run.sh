@@ -94,6 +94,33 @@ check "1M window over 200k tokens: no >200k flag, label not red" "$P" \
 R=$(runcap 700000 "$(mk "$T" "$A" 27 30 20 | jq -c '.context_window.context_window_size = 1000000 | .exceeds_200k_tokens = true')" 157); P=$(print -r -- "$R" | strip)
 check "700k cap over 200k tokens: no >200k flag" "$P" '[[ "$(line "$P" 2)" == "ctx 700k "* && "$P" != *">200k"* ]]'
 
+# 2c. The limit the percent is really of. Claude Code sends the model's full window as the size
+# even when it compacts earlier ("auto"), while used_percentage is already of the earlier
+# limit. Tokens / percent gives that limit, so the label names it and the percent is untouched.
+tok() { mk "$T" "$A" $2 30 20 | jq -c --argjson t $1 --argjson w ${3:-1000000} '.context_window.total_input_tokens = $t | .context_window.context_window_size = $w'; }
+for c in "181015 45 400k" "75791 19 400k" "259451 65 400k" "366319 92 400k" "20000 5 400k" "835466 84 1M" "50000 5 1M" "315000 45 700k"; do
+  s=(${=c}); P=$(run "$(tok $s[1] $s[2])" 157 | strip)
+  check "tokens $s[1] at $s[2]%: label reads ctx $s[3], percent unchanged" "$P" \
+    '[[ "$(line "$P" 2)" == "ctx $s[3] "* && "$(line "$P" 2)" == *" $s[2]% │ 5h "* ]]'
+done
+P=$(run "$(tok 90000 45 200000)" 157 | strip)
+check "200k window with tokens: label stays ctx" "$P" '[[ "$(line "$P" 2)" == "ctx "[█░]* ]]'
+P=$(run "$(tok 8000 2)" 157 | strip)
+check "too little used to tell the limit: no size is claimed" "$P" '[[ "$(line "$P" 2)" == "ctx "[█░]* ]]'
+P=$(run "$(tok 0 0)" 157 | strip)
+check "0 tokens at 0%: renders, no size is claimed" "$P" '[[ "$(line "$P" 2)" == "ctx "[█░]*" 0% │ 5h "* ]]'
+P=$(runcap 400000 "$(tok 181015 45)" 157 | strip)
+check "400k cap already in the percent: not scaled a second time" "$P" \
+  '[[ "$(line "$P" 2)" == "ctx 400k "* && "$(line "$P" 2)" == *" 45% │ 5h "* ]]'
+P=$(runcap 350000 "$(tok 181015 52)" 157 | strip)
+check "350k cap already in the percent: label names the exact cap" "$P" \
+  '[[ "$(line "$P" 2)" == "ctx 350k "* && "$(line "$P" 2)" == *" 52% │ 5h "* ]]'
+P=$(runcap 700000 "$(tok 270000 27)" 157 | strip)
+check "700k cap, percent still of the 1M window: scaled to the cap once" "$P" \
+  '[[ "$(line "$P" 2)" == "ctx 700k "* && "$(line "$P" 2)" == *" 39% │ 5h "* ]]'
+R=$(run "$(tok 259451 65 | jq -c '.exceeds_200k_tokens = true')" 157); P=$(print -r -- "$R" | strip)
+check "400k limit over 200k tokens: no >200k flag" "$P" '[[ "$(line "$P" 2)" == "ctx 400k "* && "$P" != *">200k"* ]]'
+
 # 3. Project root: no ticket. Tab opened in the home folder: folder comes from the working folder.
 P=$(run "$(mk "$A" "$A" 40 30 20)" 157 | strip)
 check "project root: no ticket part" "$P" '[[ "$(line "$P" 1)" == *"│ Acme-Shop │ Checkout refactor" ]]'
