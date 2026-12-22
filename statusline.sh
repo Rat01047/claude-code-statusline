@@ -15,10 +15,15 @@
 #   the percent is green below 50%, yellow to 79%, red from 80%.
 #   The pink │ on 5h and 7d is pace: how much of that window has passed. Fill ahead of it
 #   means you are spending faster than the window refills. The reset time shows only on a
-#   limit at 70% or more. "ctx 1M" names a context window that is not 200k.
-# Row 3, only while something is in progress: Claude's task list (done of total, the task in
+#   limit at 70% or more. "ctx 1M" names a context limit that is not 200k. On
+#   auto-compact "auto" the limit is lower than the window; it is worked out from tokens and
+#   percent ("ctx 400k"), and no size is shown until enough is used to tell. When
+#   CLAUDE_CODE_AUTO_COMPACT_WINDOW sets a cap below the window, the label names the cap
+#   ("ctx 700k") and the bar fills against it, because compaction comes at the cap.
+#   The red ">200k" marker shows only while 200k is the limit.
+# Row 3: Claude's task list (done of total, the task in
 #   progress) and the newest helper agent still running, with a bar estimated from that
-#   type's past runs, marked ~. SHOW_PROGRESS=0 hides it.
+#   type's past runs, marked ~. Dim "no helpers running" when idle. SHOW_PROGRESS=0 hides it.
 #   tasks ■■■■■■□□□□ 6/9 · Review the diff │ ⧗ advisor ■■■■□□□□□□ ~45% 3m12s of ~7m
 #
 # Settings: ${CLAUDE_STATUSLINE_CONF:-~/.config/claude-statusline/config.zsh}, see
@@ -72,7 +77,7 @@ command -v jq >/dev/null 2>&1 || { echo "statusline: jq not found"; exit 0; }
 
 # One jq call; fields joined by U+001F so empty values survive `read`.
 IFS=$'\x1f' read -r MODEL EFFORT SESSION DIR PROJ CTX CTX_SIZE BIG R5 R5_AT R7 R7_AT COST \
-  STYLE VIM AGENT PR_NUM PR_STATE SID <<<"$(jq -r '[
+  STYLE VIM AGENT PR_NUM PR_STATE SID CTX_TOK <<<"$(jq -r '[
   (.model.display_name // ""),
   (.effort.level // ""),
   (.session_name // ""),
@@ -91,7 +96,8 @@ IFS=$'\x1f' read -r MODEL EFFORT SESSION DIR PROJ CTX CTX_SIZE BIG R5 R5_AT R7 R
   (.agent.name // ""),
   (.pr.number // ""),
   (.pr.review_state // ""),
-  (.session_id // "")
+  (.session_id // ""),
+  (.context_window.total_input_tokens // "")
 ] | map(tostring) | join("\u001f")' <<<"$input_json" 2>/dev/null)"
 
 # Names are printed to the terminal: drop control characters so a folder, model or ticket
@@ -348,14 +354,42 @@ limit_part() {   # $1 label  $2 percent  $3 resets_at  $4 pace
   ((p >= 70)) && r="$(reset_in "$3")"
   print -r -- "$1 $(bar "$2" "$4")${r:+ ${MUTED}↻ ${r}${RESET}}"
 }
+# The limit the ctx percent is of. Claude Code sends the model's full window as the size even
+# when it compacts earlier ("auto"), while the percent is already of the earlier limit, so the
+# limit is tokens / percent. The percent is rounded, which gives a range: take the window or the
+# cap if it is in the range, else the one round number in it. 0 = too little used to tell.
+ctx_limit() {   # $1 tokens  $2 percent  $3 window  $4 cap
+  local t=$1 p=$2 lo hi step n
+  ((t > 0 && p > 0)) || { print 0; return; }
+  lo=$((t * 200 / (2 * p + 1))) hi=$((t * 200 / (2 * p - 1)))
+  ((lo <= $3 && $3 <= hi)) && { print $3; return; }
+  (($4 >= 100000 && lo <= $4 && $4 <= hi)) && { print $4; return; }
+  for step in 100000 50000 10000; do
+    n=$(((lo + step - 1) / step * step))
+    ((n > hi)) && continue
+    ((n + step <= hi)) && n=0
+    print $n; return
+  done
+  print $((t * 100 / p))
+}
 limit_parts() {
   parts=()
   if [[ -n "$CTX" ]]; then
-    local size="$(to_int "$CTX_SIZE")" label="ctx"
-    ((size > 0 && size != 200000)) && label+=" $(tokens $size)"
-    if [[ "$BIG" == "true" ]]; then label="${RED}${label} >200k${RESET}"
+    local size="$(to_int "$CTX_SIZE")" label="ctx" pct="$CTX"
+    local cap="$(to_int "$CLAUDE_CODE_AUTO_COMPACT_WINDOW")" limit="$size"
+    # Older versions send no token count: then the size is all there is to go on.
+    [[ -n "$CTX_TOK" ]] && limit="$(ctx_limit "$(to_int "$CTX_TOK")" "$(to_int "$CTX")" "$size" "$cap")"
+    if ((limit == 0)); then limit=$size
+    elif ((limit != size)); then label+=" $(tokens $limit)"
+    elif ((cap >= 100000 && size > 0 && cap < size)); then
+      # Compaction comes at the cap, not the window: name the cap, fill the bar against it.
+      pct=$(( ($(to_int "$CTX") * size + cap / 2) / cap ))
+      label+=" $(tokens $cap)"; limit=$cap
+    elif ((size > 0 && size != 200000)); then label+=" $(tokens $size)"; fi
+    # Past 200k is a warning only when 200k is the limit; on a bigger limit it is the normal state.
+    if [[ "$BIG" == "true" ]] && ((limit <= 200000)); then label="${RED}${label} >200k${RESET}"
     else label="${MUTED}${label}${RESET}"; fi
-    parts+=("$(limit_part "$label" "$CTX" "" "")")
+    parts+=("$(limit_part "$label" "$pct" "" "")")
   fi
   [[ -n "$R5" ]] && parts+=("$(limit_part "${MUTED}5h${RESET}" "$R5" "$R5_AT" "$P5")")
   [[ -n "$R7" ]] && parts+=("$(limit_part "${MUTED}7d${RESET}" "$R7" "$R7_AT" "$P7")")
@@ -491,6 +525,9 @@ progress_parts() {   # $1 = 1 to name the task in progress
     ((HELPER_MORE)) && p+=" ${MUTED}+${HELPER_MORE}${RESET}"
     pparts+=("$p")
   fi
+  # Nothing in progress: a dim line, so the row is always there in a Claude Code session.
+  ((${#pparts} == 0 && SHOW_PROGRESS)) && [[ "$SID" == [[:alnum:]-]## ]] \
+    && pparts=("${MUTED}⧗ no helpers running · no task list${RESET}")
 }
 # Widest bars that fit one row; at 4 cells, drop the task name, then wrap.
 for BAR_W in 10 8 6 4; do progress_parts 1; fits "${pparts[@]}" && break; done

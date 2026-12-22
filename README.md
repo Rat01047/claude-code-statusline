@@ -34,6 +34,10 @@ The images on this page are drawn from made-up sessions by `tools/screenshots.sh
 
 **Row 2**: ctx (context window) │ 5h │ 7d │ cost
 
+ctx names the limit its percent is measured against. When Claude Code compacts earlier than the model's full window (`autoCompactWindow: "auto"`), that limit is worked out from the tokens used and the percent, so a 1M model that compacts at 400k reads `ctx 400k`. In the first few percent of a session there is too little to tell, and ctx shows no size.
+
+With `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set below the window, ctx names the cap instead (`ctx 700k`) and its bar fills against the cap, since that is where compaction comes. The red `>200k` marker shows only while 200k is the limit.
+
 - Bars fill green → yellow → orange → red along the track. The percent is green below 50%,
   yellow to 79%, red from 80%.
 - The pink **│** on the 5h and 7d bars is **pace**: how much of that window has already
@@ -47,7 +51,7 @@ The images on this page are drawn from made-up sessions by `tools/screenshots.sh
 
 ![On a PR branch](docs/screenshots/pr.svg)
 
-**Row 3**, only while something is in progress: tasks │ running helper
+**Row 3**: tasks │ running helper. With nothing in progress it is a dim `⧗ no helpers running · no task list`.
 
 ![Progress row: Claude's task list and a running advisor, on track](docs/screenshots/progress.svg)
 
